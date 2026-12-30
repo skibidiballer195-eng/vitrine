@@ -15,6 +15,10 @@ BOOL SGUseLegacyGlass(void);
 
 // UIGlassEffect, which is only made by +effectWithStyle:, or a dark chrome blur as the fallback.
 UIVisualEffect *SGGlassEffect(void);
+// How SGGlassEffect() makes glass from here on: UIGlassEffectStyle (0 regular, 1 clear), an optional tint and
+// whether it answers touch. The redesign sets it once at launch (Redesigned/Kit/SGRGlassLook.x), before any
+// glass is made; never calling it leaves regular, untinted, not interactive.
+void SGGlassSetLook(NSInteger style, UIColor *tint, BOOL interactive);
 // A UIVisualEffectView or an SGLegacyGlassView. Callers set its frame and overrideUserInterfaceStyle and
 // pass it to SGShapeGlass, so they need not tell the two apart.
 UIView *SGGlassFor(UIView *host, const void *key);
@@ -29,5 +33,7 @@ void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule);
 // which the controller's own override does not reach. Call it after modalPresentationStyle is set.
 void SGPresentDark(UIViewController *controller);
 
-// The areas each look keeps transparent are its own: Native/Appearance/Repaint.h and
-// Redesigned/Kit/SGRRepaint.h.
+// Whether controls stay up, not leaving by themselves: VoiceOver and Switch Control take longer to get to them.
+static inline BOOL SGKeepsControlsUp(void) {
+    return UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning();
+}

@@ -3,11 +3,12 @@
 // The provider is the one Spotify's own code uses, kept weakly.
 #import <os/lock.h>
 #import "Core/SGCore.h"
+#import "Shared/Player/PlayerState.h"
+#import "Redesigned/Kit/SGRPhotoPick.h"
 #import "Artist.h"
 
 @protocol SGRCollectionState <NSObject>
-+ (id)saved;
-- (BOOL)contains:(id)state;
++ (id<SGRCollectionState>)saved;
 - (NSInteger)rawValue;
 @end
 
@@ -171,21 +172,49 @@ static NSURL *artistURI(UIView *page, NSString *moreIdentifier) {
     return [NSURL URLWithString:[@"spotify:artist:" stringByAppendingString:identifier]];
 }
 
+NSURL *SGRArtistURI(UIView *page, NSString *moreIdentifier) {
+    SGRFollowWatch *watch = objc_getAssociatedObject(page, &kWatchKey);
+    return watch.uri ?: artistURI(page, moreIdentifier);
+}
+BOOL SGRArtistPlaying(UIView *page, NSString *moreIdentifier) {
+    SPTPlayerState *state = SGPlayerState();
+    NSString *artist = SGRArtistURI(page, moreIdentifier).absoluteString;
+    if (!state || !artist) return NO;
+    NSString *context = SGURIString(state.contextURI);
+    // The header's play starts the artist's popular tracks, a list named for the artist
+    // (spotify:list:popular-release-segments-main-roles:artist_<id> on 9.1.78), or the artist itself. Not any context
+    // that ends in the id: the artist's radio does too, and a tap on Pause there would start the top tracks.
+    NSString *artistID = [artist componentsSeparatedByString:@":"].lastObject;
+    BOOL ours = [context isEqualToString:artist] || [context hasSuffix:[@"artist_" stringByAppendingString:artistID]];
+    BOOL playing = state.isPlaying && !state.isPaused && artistID.length && ours;
+    static NSString *loggedContext;
+    if (state.isPlaying && !state.isPaused && ![context isEqualToString:loggedContext]) {
+        loggedContext = context;
+        SGLog(@"redesign artist: playing context %@, this page's artist %@ -> %@", context, artist, playing ? @"pause" : @"play");
+    }
+    return playing;
+}
+NSString *SGRArtistID(UIView *page, NSString *moreIdentifier) {
+    NSString *uri = artistURI(page, moreIdentifier).absoluteString;
+    return SGRPlainID([uri substringFromIndex:@"spotify:artist:".length]);
+}
+
 static void subscribe(SGRFollowWatch *watch, id provider) {
     Class stateClass = NSClassFromString(@"SPTCollectionPlatformState");
     if (![stateClass respondsToSelector:@selector(saved)]) return;
-    id saved = [(Class<SGRCollectionState>)stateClass saved];
+    // The state is a set of bits. Read as a number, since 9.2.10 no longer has -contains:.
+    NSInteger saved = [[(Class<SGRCollectionState>)stateClass saved] rawValue];
     __weak SGRFollowWatch *weakWatch = watch;
     NSURL *uri = watch.uri;
     watch.subscribed = YES;
     SGLog(@"redesign artist: follow subscribes for %@ on %@", uri.absoluteString, NSStringFromClass([provider class]));
     watch.token = [(id<SGRCollectionStateProvider>)provider subscribeCollectionStateForURL:uri completion:^(id state, NSError *error) {
-        if (error || ![state respondsToSelector:@selector(contains:)]) {
-            SGLog(@"redesign artist: follow state for %@ unreadable: %@ %@", uri.absoluteString, [state class], error);
+        if (error || ![state respondsToSelector:@selector(rawValue)]) {
+            SGLog(@"redesign artist: follow state for %@ unreadable: %@ %@", uri.absoluteString, [state class], SGErrorCode(error));
             return;
         }
-        NSInteger raw = [state respondsToSelector:@selector(rawValue)] ? [(id<SGRCollectionState>)state rawValue] : -1;
-        BOOL following = [(id<SGRCollectionState>)state contains:saved];
+        NSInteger raw = [(id<SGRCollectionState>)state rawValue];
+        BOOL following = (raw & saved) == saved;
         dispatch_async(dispatch_get_main_queue(), ^{
             SGRFollowWatch *current = weakWatch;
             if (!current || current.following == following) return;
@@ -194,6 +223,31 @@ static void subscribe(SGRFollowWatch *watch, id provider) {
             if (current.changed) current.changed();
         });
     }];
+}
+
+static SGRFollowWatch *watchOn(UIView *owner, NSURL *uri) {
+    SGRFollowWatch *watch = [SGRFollowWatch new];
+    watch.uri = uri;
+    watch.following = -1;
+    objc_setAssociatedObject(owner, &kWatchKey, watch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return watch;
+}
+
+// Subscribes on the first call that finds a provider; NO until the answer is in.
+static BOOL readWatch(SGRFollowWatch *watch, BOOL *following, void (^changed)(void)) {
+    watch.changed = changed;
+    id provider = watch.subscribed ? nil : currentProvider();
+    if (provider) subscribe(watch, provider);
+    if (watch.following < 0) return NO;
+    if (following) *following = watch.following == 1;
+    return YES;
+}
+
+BOOL SGRFollowingArtist(UIView *owner, NSURL *artist, BOOL *following, void (^changed)(void)) {
+    if (!owner || !artist) return NO;
+    SGRFollowWatch *watch = objc_getAssociatedObject(owner, &kWatchKey);
+    if (![watch.uri isEqual:artist]) watch = watchOn(owner, artist);
+    return readWatch(watch, following, changed);
 }
 
 BOOL SGRArtistFollowing(UIView *page, NSString *moreIdentifier, BOOL *following, void (^changed)(void)) {
@@ -209,21 +263,13 @@ BOOL SGRArtistFollowing(UIView *page, NSString *moreIdentifier, BOOL *following,
             }
             return NO;
         }
-        watch = [SGRFollowWatch new];
-        watch.uri = uri;
-        watch.following = -1;
-        objc_setAssociatedObject(page, &kWatchKey, watch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        watch = watchOn(page, uri);
     }
-    watch.changed = changed;
-    id provider = watch.subscribed ? nil : currentProvider();
-    if (provider) subscribe(watch, provider);
-    if (watch.following < 0) return NO;
-    if (following) *following = watch.following == 1;
-    return YES;
+    return readWatch(watch, following, changed);
 }
 
 %ctor {
     if (!SGRedesignedUI()) return;
-    %init;
+    %init(_TtC23Collection_PlatformImpl27CollectionPlatformMigration = SGFindClass(@"_TtC23Collection_PlatformImpl27CollectionPlatformMigration"));   // not in 9.2
     SGRequireClasses(@[@"SPTCollectionPlatformState", @"_TtC23Collection_PlatformImpl35CollectionPlatformStateProviderImpl"]);
 }

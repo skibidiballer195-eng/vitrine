@@ -4,20 +4,30 @@
 #import <UIKit/UIKit.h>
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsTranslation/LyricsTranslation.h"
+#import "Core/SGPrefs.h"
+#import "Shared/Sing/Sing.h"
 
 UIColor *SGRAccentColor(void) { return nil; }
+BOOL SGRAccentSwap(CGFloat *r, CGFloat *g, CGFloat *b) { return NO; }
 
+// The lyrics harness links the real PlayerEvents.x, for its check of a close that is let go of; ../lyrics-page has no player.
+#ifndef SG_REAL_PLAYER_EVENTS
 NSString *const SGPlayerTransitionNotification = @"spotifyglass.playerTransition";
 NSString *const SGPlayerTransitionEndedNotification = @"spotifyglass.playerTransitionEnded";
 CFTimeInterval SGPlayerTransitionEnds(void) { return 0; }
+BOOL SGPlayerIsOpen(void) { return YES; }
+#endif
+double SGPlayerSpeed(void) { return 1; }
+NSNotificationName const SGRCoveringWindowDidChangeNotification = @"spotifyglass.coveringWindow";
+BOOL SGRCoveredByWindow(UIView *view) { return NO; }
+void SGRSetSheetPaintRoot(UIView *root) {}
 
 void SGRPlayFeedback(NSInteger feedback) {}
-void SGPlayFeedback(NSInteger feedback) {}   // the name it has had since Haptics moved to Shared
+void SGPlayFeedback(NSInteger feedback) {}
 // -credit names the source (Show source is -spotifyglass.lyricsCredit 1); one naming Spicy Lyrics is
 // required, so it shows either way, and links to two people, as SpicyLyrics.m's community syncs do.
 NSString *SGLyricsCreditFor(NSString *trackID) { return [NSUserDefaults.standardUserDefaults stringForKey:@"credit"] ?: @"the harness"; }
 NSNotificationName const SGLyricsSourceChosenNotification = @"spotifyglass.lyricsSourceChosen";
-NSString *SGLyricsLeadArtist(NSString *artist) { return artist; }
 // LyricsSources.h's, declared here: that header's SPTPlayerTrack clashes with the track stub below.
 @interface SGLyricsLink : NSObject
 @property (nonatomic, copy) NSString *title;
@@ -58,6 +68,12 @@ NSString *SGAITranslatorRecipient(void) { return @"Google"; }
 @end
 SGTranslationSource *SGAITranslatorSource(void) { return [SGTranslationSource by:@"gemini" model:@"harness" made:nil]; }
 NSString *SGLyricsTranslationTarget(void) { return SGLyricsTranslationLanguage() ?: @"en"; }
+// -foreign 0: the song is in the language translations are asked in, so no translation is offered.
+BOOL SGKaraokeInAnotherLanguage(NSArray<SGKaraokeLine *> *lines, NSString *language) {
+    return lines.count && language.length && SGFlag(@"foreign", YES);
+}
+// The harness's translators never fail, so the alert's title is never read.
+NSString *SGLyricsErrorTitle(NSString *error) { return @"Translation Failed"; }
 void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines, NSString *languageTag,
                              void (^done)(NSArray<NSString *> *translations, NSString *error)) {
     NSMutableArray<NSString *> *translations = [NSMutableArray array];
@@ -84,7 +100,8 @@ void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
     for (NSString *line in lines) [out addObject:line.length ? [mark stringByAppendingString:line] : @""];
     dispatch_async(dispatch_get_main_queue(), ^{ done(out, nil); });
 }
-+ (void)translate:(NSArray<NSString *> *)lines to:(NSString *)languageTag done:(void (^)(NSArray<NSString *> *, NSString *))done {
++ (void)openTranslateSettings { NSLog(@"harness: Translate settings open"); }
++ (void)translate:(NSArray<NSString *> *)lines to:(NSString *)languageTag from:(UIView *)view done:(void (^)(NSArray<NSString *> *, NSString *))done {
     [self answer:lines as:@"iPhone: " done:done];
 }
 // A batch at a time, as the model works: the first half shows a second before the rest.
@@ -101,7 +118,8 @@ void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
 // Nothing is kept between runs of the harness.
 SGTranslationSource *SGLyricsSyncSavedTranslation(NSString *track, NSString *language, NSArray<SGKaraokeLine *> *lines) { return nil; }
 NSNotificationName const SGLyricsTranslationsDidChangeNotification = @"spotifyglass.lyricsTranslationsDidChange";
-SGTranslationSource *SGLyricsSaveTranslation(NSString *track, NSString *language, NSArray<SGKaraokeLine *> *lines, SGTranslationSource *source) {
+SGTranslationSource *SGLyricsSaveTranslation(NSString *track, NSString *language, NSArray<SGKaraokeLine *> *lines, SGTranslationSource *source, void (^saved)(BOOL written)) {
+    if (saved) dispatch_async(dispatch_get_main_queue(), ^{ saved(YES); });
     return [SGTranslationSource by:source.by model:source.model made:[NSDate date]];
 }
 void SGLyricsDeleteSavedTranslation(NSString *track, NSString *language) {
@@ -121,14 +139,27 @@ id SGKaraokeTrackFor(NSString *trackID) {
     track.artistName = [NSUserDefaults.standardUserDefaults stringForKey:@"artist"];
     return track;
 }
-// lyrics-page links the real Settings/ framework, which has both.
+// Share Lyrics asks the player for the song and its cover; here there is no cover.
+id SGPlayerState(void) { return nil; }
+NSString *SGURIString(id uri) { return nil; }
+UIImage *SGRNowPlayingArtwork(NSString **trackURI, NSString **identity) { return nil; }
+// lyrics-page links the real Settings/ framework, which has these.
 #ifndef SG_HARNESS_SETTINGS
-id SGChoiceRow(NSString *title, NSString *subtitle, NSString *key, NSArray *choices, NSInteger fallback) { return nil; }
+id SGPickRow(NSString *title, NSString *subtitle, NSString *key, NSArray *choices, NSInteger fallback) { return nil; }
 UIViewController *SGTopController(void) {
     UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
     UIViewController *top = scene.windows.firstObject.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     return top;
+}
+void SGPresentAfterMenu(UIViewController *controller) { [SGTopController() presentViewController:controller animated:YES completion:nil]; }
+void SGShareFile(NSURL *file, UIActivityViewControllerCompletionWithItemsHandler done) { NSLog(@"harness: shares %@", file.path); }
+void SGShowNotice(UIViewController *owner, NSString *title, NSString *message) { NSLog(@"harness: %@, %@", title, message); }
+UITableViewCell *SGDequeueCell(UITableView *table, NSString *identifier) {
+    return [table dequeueReusableCellWithIdentifier:identifier] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+}
+void SGCheckCell(UITableViewCell *cell, BOOL checked, UIColor *color) {
+    cell.accessoryType = checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
 }
 #endif
 
@@ -179,5 +210,18 @@ void SGKaraokeSeek(NSInteger ms) {
 }
 // "“Title” by Artist" the translators are told.
 NSString *SGLyricsSongName(NSString *trackID) { return @"“Sample” by Harness"; }
-// Karaoke's settings tell the lyrics to show or hide the mic.
+// Karaoke's settings tell the lyrics to show or hide the mic: -spotifyglass.sing.button 0 hides it.
 NSNotificationName const SGSingButtonDidChangeNotification = @"SGSingButtonDidChangeNotification";
+BOOL SGSingButtonShown(void) { return SGFlag(SGKeySingButton, YES); }
+void SGOpenModSettings(UIView *source) { NSLog(@"harness: Mod Settings opens"); }
+
+// SGRGlass.m's sheet and field upkeep; the harness has no Spotify views to repaint.
+__weak UIView *sgr_sheetChromeRoot = nil;
+void SGRWatchSheetPaint(UIView *root) {}
+void SGRHoldClear(UIView *view) {}
+BOOL SGRSetTemporaryAlphaGuard(UIView *view, BOOL (^guard)(void)) { return NO; }
+BOOL SGRWatchLayout(UIView *view, void (^laidOut)(UIView *view)) { return NO; }
+// Shared/LyricsPiP.
+void SGLyricsPiPWatch(UIView *lyrics) { NSLog(@"harness: the Picture in Picture window is told of the lyrics in %@", lyrics.window.class); }
+
+__attribute__((weak)) void SGAskToErase(NSString *title, NSString *message, NSString *button, void (^then)(void)) { then(); }   // the page's confirmation, where SGPageStyle.m is not compiled
